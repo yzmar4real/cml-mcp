@@ -1,5 +1,93 @@
 # Model Context Protocol (MCP) Server for Cisco Modeling Labs (CML)
 
+> [!IMPORTANT]
+> **About this fork: image onboarding proof of concept.** This is a community fork of [xorrkaz/cml-mcp](https://github.com/xorrkaz/cml-mcp) (v0.42.0). It adds five MCP tools so an AI agent can onboard third-party images into CML: upload the disks, create the node definition and create the image definition. It isn't an official Cisco or Arista feature, and the upstream maintainers haven't reviewed it. The upstream-ready code is on the [`feature/image-definition-tools`](https://github.com/yzmar4real/cml-mcp/tree/feature/image-definition-tools) branch. This `poc` branch is the same code plus this section.
+
+## About this fork
+
+### Install from this fork
+
+The Quick Start below installs **upstream** cml-mcp from PyPI, which doesn't include the image tools. To use this fork, point `uvx` at it instead. In `claude_desktop_config.json`:
+
+```json
+{
+    "mcpServers": {
+        "Cisco Modeling Labs CML (image onboarding PoC)": {
+            "type": "stdio",
+            "command": "uvx",
+            "args": ["--from", "git+https://github.com/yzmar4real/cml-mcp@poc", "cml-mcp"],
+            "env": {
+                "CML_URL": "https://your-cml-server",
+                "CML_USERNAME": "your-admin-user",
+                "CML_PASSWORD": "your-password",
+                "CML_VERIFY_SSL": "false"
+            }
+        }
+    }
+}
+```
+
+`CML_VERIFY_SSL` is `false` here because CML ships with a self-signed certificate. Leave it `true` if your server has a CA-signed certificate.
+
+The rest of the configuration matches upstream; see [Quick Start](#quick-start) and [INSTALLATION.md](INSTALLATION.md). The image tools need a **CML administrator** account.
+
+| Optional setting | Effect |
+|---|---|
+| `CML_IMAGE_URL_ALLOWED_HOSTS` | Comma-separated hosts that `upload_cml_image_from_url` may download from, for example `drive.google.com,drive.usercontent.google.com`. Unset (the default) disables URL downloads. |
+| `CML_IMAGE_UPLOAD_DIR` | Directory that `upload_cml_image_file` may read from. Recommended. In HTTP mode the tool is disabled until it's set. |
+| `CML_IMAGE_DOWNLOAD_DIR` | Temp directory for URL downloads. Defaults to the system temp directory. |
+
+### The five tools
+
+| Tool | What it does |
+|---|---|
+| `upload_cml_image_file` | Uploads a `.qcow2`, `.qcow`, `.iol`, `.tar` or `.tar.gz` file from the MCP server host to the CML drop folder |
+| `upload_cml_image_from_url` | Downloads an image from an allowed HTTPS host, then uploads it the same way |
+| `list_cml_uploaded_image_files` | Lists files in the drop folder that no image definition uses yet |
+| `create_cml_node_definition` | Creates a node definition from YAML, or replaces one with `update=true` |
+| `create_cml_image_definition` | Creates an image definition with up to four disks, or replaces one with `update=true` |
+
+None of them delete anything. Getting third-party images, and complying with their licences, is up to you. The tools don't log in to vendor portals or bypass any authentication.
+
+Example request: *"Upload the Aboot qcow2 and the vEOS-lab qcow2 I attached, add the Arista vEOS node definition, create an image definition with Aboot first, then build a one-node lab and tell me when the console shows a login prompt."*
+
+### Guardrails
+
+- **Admin only.** Every tool checks that the CML account is an administrator, and CML enforces the same on its endpoints.
+- **URL downloads are off by default.** When enabled:
+  - Only HTTPS is allowed, and only hosts on `CML_IMAGE_URL_ALLOWED_HOSTS`.
+  - Redirects are followed by hand, at most 10, and every hop is checked against the list.
+  - Google Drive share links are converted to direct downloads.
+  - HTML responses, such as sign-in or quota pages, are refused.
+  - `.qcow2` and `.qcow` files must start with the qcow2 magic bytes.
+  - The file streams to a temp file under CML's 200 GiB limit, which is also checked against `Content-Length` before the download starts.
+  - When you pass `sha256`, a mismatch stops the upload.
+  - The temp file is always deleted.
+- **Local uploads.** Uploaded files must have an image extension, and with `CML_IMAGE_UPLOAD_DIR` set they must resolve inside it, symlinks included. In HTTP mode, local uploads are disabled until it's set.
+
+### What was tested
+
+Tested on CML 2.11.0 (personal licence), with Arista vEOS-lab 4.37.0F and the serial Aboot 8.0.2 boot loader (converted from ISO to qcow2 with `qemu-img`). The node definition was the community [`vEOS.yaml`](https://github.com/CiscoDevNet/cml-community/blob/master/node-definitions/arista/veos/vEOS.yaml), unchanged.
+
+- **Boot:** after uploading both disks and creating the definitions, a one-node lab reached the EOS `localhost login:` prompt on the serial console, in 227 s and 241 s in two runs and again in a full test run. vEOS starts in Zero Touch Provisioning: log in as `admin` and run `zerotouch cancel` to stop it.
+- **Offline tests** (`just test`): 224 passed, 16 skipped (the 16 are live-only).
+- **Live tests** (`just test-live`): 150 passed, 87 skipped (mock-only), 3 failed. The 3 failures are upstream's user and group tests, which a CML personal licence blocks; they fail the same way on upstream `main`.
+- **Live download test:** a 640 MiB qcow2 was downloaded from a public Google Drive link and its SHA-256 checked. A wrong checksum was refused before anything was uploaded.
+- **Not tested:**
+  - logging in, `show version`, interfaces or connectivity;
+  - other CML versions, other vendors and cEOS;
+  - the non-admin refusal against a live CML (it's covered by offline tests only).
+
+### Open security work
+
+- `update=true` replaces an existing node or image definition without asking for confirmation.
+- URL downloads check host names, not resolved IP addresses, so an allowlisted name that points at an internal address isn't blocked.
+- There's no free-space check before a download or upload.
+- In stdio mode without `CML_IMAGE_UPLOAD_DIR`, any readable file with an image extension can be uploaded.
+- There's no read tool for image definitions, and no delete tools.
+
+Feedback is welcome: open an [issue on this fork](https://github.com/yzmar4real/cml-mcp/issues).
+
 [![MCP Toplist](https://mcptoplist.com/badge/io.github.xorrkaz%2Fcml-mcp.svg)](https://mcptoplist.com/server/io.github.xorrkaz%2Fcml-mcp)
 
 [![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/xorrkaz/cml-mcp)
